@@ -1,6 +1,6 @@
 /* Offline shell: the app opens instantly and works without signal; data still comes from the API.
    Bump VERSION whenever you change any file so phones pick up the update. */
-const VERSION = 'reelbook-v1';
+const VERSION = 'reelbook-v2';
 const SHELL = [
   './',
   'index.html',
