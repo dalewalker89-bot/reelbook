@@ -120,6 +120,31 @@
     return '<div class="poster" aria-hidden="true">' + gen + img + '</div>';
   };
 
+  /* ---------- keep sheets inside the visible area while the iPhone keyboard is up.
+     iOS shrinks the visual viewport and pans the page instead of resizing it, which
+     pushes a bottom-anchored sheet up under the status bar. Nothing changes otherwise. */
+  (function () {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const root = document.documentElement;
+    let raf = 0;
+    function fit() {
+      raf = 0;
+      const covered = window.innerHeight - vv.height;
+      if (covered > 120) {
+        root.classList.add('kb-open');
+        root.style.setProperty('--vv-h', vv.height + 'px');
+        root.style.setProperty('--vv-top', vv.offsetTop + 'px');
+      } else {
+        root.classList.remove('kb-open');
+      }
+    }
+    const schedule = () => { if (!raf) raf = requestAnimationFrame(fit); };
+    vv.addEventListener('resize', schedule);
+    vv.addEventListener('scroll', schedule);
+    fit();
+  })();
+
   /* ---------- toast */
   let toastTimer;
   U.toast = function (msg, isError) {

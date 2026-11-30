@@ -1265,3 +1265,14 @@ img { display: block; max-width: 100%; }
 
 .results { transition: opacity 0.15s; }
 .results.is-loading { opacity: 0.55; }
+
+/* iPhone keyboard open: pin sheets to the visible area, below the status bar */
+.kb-open .sheet,
+.kb-open .sheet.is-tall {
+  top: calc(var(--vv-top, 0px) + var(--safe-top) + 8px);
+  bottom: auto;
+  height: calc(var(--vv-h, 100dvh) - var(--safe-top) - 8px);
+  max-height: none;
+}
+.kb-open .sheet-body { padding-bottom: 16px; }
+.kb-open .sheet-foot { padding-bottom: 10px; }
