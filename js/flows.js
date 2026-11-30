@@ -125,7 +125,7 @@
     });
 
     if (keep) { input.value = keep; run(keep.trim()); } else showRecent();
-    setTimeout(() => input.focus(), 360);
+    setTimeout(() => input.focus({ preventScroll: true }), 360);
   }
 
   function form(s, film, init, back) {
@@ -409,7 +409,7 @@
     }
     btn.onclick = go;
     s.body.querySelector('form').addEventListener('submit', e => { e.preventDefault(); go(); });
-    setTimeout(() => input.focus(), 350);
+    setTimeout(() => input.focus({ preventScroll: true }), 350);
     return s;
   }
 
