@@ -177,7 +177,7 @@
   I.open = function () {
     const S = Store.S;
     const st = {
-      who: S.me || (S.members[0] && S.members[0].id),
+      who: S.me,
       text: U.store.get('rb.import.text', ''),
       scale: 'auto',
       date: U.today(),
@@ -188,9 +188,7 @@
 
     function step1(err) {
       s.body.innerHTML =
-        '<p style="color:var(--text-dim);margin:0 0 16px">Copy a note (or several) and paste it below. Each film needs its own line or its own paragraph, with a score like 8/10, 4 stars or "Weapons - 9".</p>' +
-        (S.members.length > 1 ? '<div class="field"><span class="field-label">Whose reviews are these?</span><div class="chips" style="margin-bottom:0">' + S.members.map(m =>
-          '<button type="button" class="chip' + (m.id === st.who ? ' is-active' : '') + '" data-who="' + esc(m.id) + '"><span class="dot" data-tc="' + esc(m.color) + '"></span>' + esc(m.name) + '</button>').join('') + '</div></div>' : '') +
+        '<p style="color:var(--text-dim);margin:0 0 16px">Copy a note (or several) and paste it below. Everything goes into your own diary, so each person imports their own. Each film needs its own line or its own paragraph, with a score like 8/10, 4 stars or "Weapons - 9".</p>' +
         '<div class="field"><label for="imp-text">Paste here</label><textarea id="imp-text" class="textarea" style="min-height:220px" placeholder="Weapons 9/10\nAunt Gladys will haunt me forever.\n\nSnow White 3/10\nWhy did we do this to ourselves."></textarea></div>' +
         '<div class="field"><span class="field-label">Scores out of</span><div class="seg">' +
           [['auto', 'Work it out'], ['10', '10'], ['5', '5']].map(o => '<button type="button" data-scale="' + o[0] + '" class="' + (st.scale === o[0] ? 'is-active' : '') + '">' + o[1] + '</button>').join('') + '</div></div>' +
@@ -224,7 +222,7 @@
           const res = await Store.searchMany(chunk.map(it => ({ q: it.title, year: it.yearHint })));
           results.push.apply(results, res);
         }
-        const mine = new Set(S.entries.filter(e => e.memberId === st.who).map(e => e.tmdbId));
+        const mine = new Set(Store.sel.mine().map(e => e.tmdbId));
         st.items = items.map((it, i) => {
           const matches = results[i] || [];
           const pick = matches[0] || null;
@@ -296,7 +294,7 @@
       if (b.dataset.alt !== undefined) {
         const it = st.items[+b.dataset.alt];
         it.pick = it.matches.find(m => m.tmdbId === Number(b.dataset.id));
-        it.dup = S.entries.some(x => x.memberId === st.who && x.tmdbId === it.pick.tmdbId);
+        it.dup = Store.sel.mine().some(x => x.tmdbId === it.pick.tmdbId);
         it.include = !it.dup;
         it.open = false;
         repaintItem(+b.dataset.alt);
@@ -333,13 +331,12 @@
       btn.textContent = 'Importing…';
       try {
         const res = await Store.importEntries(ready.map(it => ({
-          memberId: st.who, tmdbId: it.pick.tmdbId, watchedDate: it.date || st.date, score: it.score,
+          userId: st.who, tmdbId: it.pick.tmdbId, watchedDate: it.date || st.date, score: it.score,
           notes: it.notes, venue: '', rewatch: !!it.dup
         })));
         U.store.del('rb.import.text');
         s.close();
-        const who = Store.sel.member(st.who);
-        U.toast('Imported ' + U.plural(res.entries.length, 'film') + ' into ' + (who ? who.name + '\'s' : 'the') + ' diary');
+        U.toast('Imported ' + U.plural(res.entries.length, 'film') + ' into your diary');
       } catch (err) {
         U.toast('Import failed. ' + err.message, true);
         paintFoot();

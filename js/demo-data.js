@@ -137,7 +137,7 @@
 
   const entries = E.map((e, i) => ({
     id: 'demo-' + (i + 1),
-    memberId: 'm-' + e[1],
+    userId: 'm-' + e[1],
     tmdbId: 900000 + e[0],
     watchedDate: e[2],
     score: e[3],
@@ -148,17 +148,32 @@
     updatedAt: e[2] + 'T21:00:00Z'
   }));
 
+  // Two groups: Ellie is in both, so her entries count in each without logging twice.
+  const groups = [
+    { id: 'g-sisters', name: 'The Sisters', joinKey: 'SISTERS1', ownerId: 'm-ellie', createdAt: '2025-11-01T10:00:00Z',
+      settings: { showName: 'The Reelies', razzieName: 'The Razzle', votingOpen: 'true' } },
+    { id: 'g-friday', name: 'Film Friday', joinKey: 'FRIDAY22', ownerId: 'm-sam', createdAt: '2025-11-02T19:00:00Z',
+      settings: { showName: 'The Fridays', razzieName: 'The Stinker', votingOpen: 'true' } }
+  ];
+  const memberships = [
+    { id: 'g-sisters|m-ellie', groupId: 'g-sisters', userId: 'm-ellie', role: 'owner', joinedAt: '2025-11-01T10:00:00Z' },
+    { id: 'g-sisters|m-rach', groupId: 'g-sisters', userId: 'm-rach', role: 'member', joinedAt: '2025-11-01T10:05:00Z' },
+    { id: 'g-friday|m-sam', groupId: 'g-friday', userId: 'm-sam', role: 'owner', joinedAt: '2025-11-02T19:00:00Z' },
+    { id: 'g-friday|m-ellie', groupId: 'g-friday', userId: 'm-ellie', role: 'member', joinedAt: '2025-11-02T19:10:00Z' }
+  ];
+
   const votes = [
-    { id: '2026|best-picture|m-sam', year: 2026, category: 'best-picture', voterId: 'm-sam', nomineeKey: 'f900002', updatedAt: '' },
-    { id: '2026|best-picture|m-rach', year: 2026, category: 'best-picture', voterId: 'm-rach', nomineeKey: 'f900020', updatedAt: '' }
+    { id: 'g-friday|2026|best-picture|m-sam', groupId: 'g-friday', year: 2026, category: 'best-picture', voterId: 'm-sam', nomineeKey: 'f900002', updatedAt: '' },
+    { id: 'g-sisters|2026|best-picture|m-rach', groupId: 'g-sisters', year: 2026, category: 'best-picture', voterId: 'm-rach', nomineeKey: 'f900020', updatedAt: '' }
   ];
 
   window.DEMO_DATA = {
-    members,
+    users: members,
+    groups,
+    memberships,
     films: films.filter(f => entries.some(e => e.tmdbId === f.tmdbId)),
     catalogue: films,
     entries,
-    votes,
-    settings: { showName: 'The Reelies', razzieName: 'The Razzle', votingOpen: 'true' }
+    votes
   };
 })();

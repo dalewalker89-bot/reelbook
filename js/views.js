@@ -24,6 +24,21 @@
     return '<button class="pill" data-action="pick-year" aria-label="Change year">' + Store.S.year + chevron + '</button>';
   }
 
+  function groupBar() {
+    const S = Store.S;
+    if (!S.group) return '';
+    return '<button class="group-switch" data-action="pick-group" aria-label="Switch group. Current group: ' + esc(S.group.name) + '">' +
+      '<span class="group-switch-name">' + esc(S.group.name) + '</span>' + chevron + '</button>';
+  }
+  V.groupBar = groupBar;
+
+  function noGroup(what) {
+    return '<div class="empty"><h2>' + what + ' needs a group</h2>' +
+      '<p>Start a group and send your friends the key, or join one with a key someone sent you.</p>' +
+      '<button class="btn btn-primary" data-action="create-group">Start a group</button>' +
+      '<button class="btn btn-quiet" data-action="join-group">Join with a key</button></div>';
+  }
+
   function venuePhrase(v) {
     return v === 'cinema' ? 'at the cinema' : v === 'home' ? 'at home' : v === 'other' ? '' : '';
   }
@@ -43,7 +58,7 @@
 
     let note = '';
     if (withNote) {
-      const who = fm ? '' : ((Store.sel.member(withNote.memberId) || {}).name || '') + ': ';
+      const who = fm ? '' : ((Store.sel.member(withNote.userId) || {}).name || '') + ': ';
       note = '<div class="stub-note">' + esc(who + withNote.notes) + '</div>';
     }
 
@@ -77,14 +92,18 @@
     order.forEach((r, i) => { num[r.tmdbId] = i + 1; });
     rows.sort((a, b) => b.lastDate.localeCompare(a.lastDate));
 
-    let html = '<header class="head"><h1>Diary</h1>' + yearPill() + '</header>';
+    let html = groupBar() + '<header class="head"><h1>Diary</h1>' + yearPill() + '</header>';
+    if (!S.groups.length) {
+      html += '<div class="panel solo"><p><strong>It\'s just you for now.</strong> Your diary works on its own. Start a group or join one and everything you log counts there too.</p>' +
+        '<div class="btn-row"><button class="btn btn-primary" data-action="create-group">Start a group</button><button class="btn" data-action="join-group">Join with a key</button></div></div>';
+    }
     if (S.members.length > 1) html += memberChips(S.filter);
 
     const thisYear = S.year === new Date().getFullYear();
     const span = thisYear ? 'so far in ' + S.year : 'in ' + S.year;
     if (S.filter === 'all') {
       const counts = S.members.map(m => {
-        const c = new Set(Store.sel.yearEntries(S.year).filter(e => e.memberId === m.id).map(e => e.tmdbId)).size;
+        const c = new Set(Store.sel.yearEntries(S.year).filter(e => e.userId === m.id).map(e => e.tmdbId)).size;
         return c ? esc(m.name) + ' ' + c : '';
       }).filter(Boolean);
       if (rows.length) html += '<p class="lede"><strong>' + U.plural(rows.length, 'film') + '</strong> ' + span + (counts.length > 1 ? '. ' + counts.join(', ') + '.' : '.') + '</p>';
@@ -150,7 +169,7 @@
 
   function leagueH2H() {
     const S = Store.S;
-    const ms = S.members.filter(m => Store.sel.yearEntries(S.year).some(e => e.memberId === m.id));
+    const ms = S.members.filter(m => Store.sel.yearEntries(S.year).some(e => e.userId === m.id));
     if (ms.length < 2) return '<div class="empty"><h2>Needs two people</h2><p>Head to head compares two people\'s scores on the films they both watched.</p></div>';
     let a = Store.sel.member(S.h2h[0]), b = Store.sel.member(S.h2h[1]);
     if (!a || ms.indexOf(a) < 0) a = ms[0];
@@ -186,7 +205,7 @@
     const S = Store.S;
     const entries = Store.sel.yearEntries(S.year);
     const cards = S.members.map(m => {
-      const mine = entries.filter(e => e.memberId === m.id);
+      const mine = entries.filter(e => e.userId === m.id);
       if (!mine.length) return '';
       const rows = Store.sel.filmRows(S.year, m.id).sort((a, b) => b.byMember[m.id] - a.byMember[m.id]);
       const avg = U.mean(mine.map(e => Number(e.score)));
@@ -206,7 +225,8 @@
   V.table = function () {
     const S = Store.S;
     const modes = [['films', 'Films'], ['h2h', 'Head to head'], ['critics', 'Critics']];
-    let html = '<header class="head"><h1>League</h1>' + yearPill() + '</header>';
+    let html = groupBar() + '<header class="head"><h1>League</h1>' + yearPill() + '</header>';
+    if (!S.group) return html + noGroup('The league table');
     html += '<div class="seg" role="tablist" style="margin-bottom:14px">' + modes.map(m =>
       '<button class="' + (S.leagueMode === m[0] ? 'is-active' : '') + '" data-action="league-mode" data-id="' + m[0] + '" role="tab" aria-selected="' + (S.leagueMode === m[0]) + '">' + m[1] + '</button>').join('') + '</div>';
     if (S.leagueMode === 'films') {
@@ -228,7 +248,8 @@
     const S = Store.S;
     const show = S.settings.showName || 'The Reelies';
     const res = Awards.compute(S.year);
-    let html = '<header class="head" style="align-items:flex-start"><div><h1 class="show-title">' + esc(show) + '</h1></div>' + yearPill() + '</header>';
+    let html = groupBar() + '<header class="head" style="align-items:flex-start"><div><h1 class="show-title">' + esc(show) + '</h1></div>' + yearPill() + '</header>';
+    if (!S.group) return html + noGroup('Awards night');
 
     if (!res.enough) {
       html += '<div class="empty"><h2>Not enough films yet</h2><p>Log at least three films in ' + S.year + ' and the nominations fill themselves in.</p>' +
@@ -266,44 +287,88 @@
 
   V.more = function () {
     const S = Store.S;
-    const me = Store.sel.meMember();
+    const me = S.meUser;
     const demo = Store.isDemo();
-    let html = '<header class="head"><h1>Group</h1></header>';
+    const g = S.group;
+    let html = '<header class="head"><h1>' + (g ? esc(g.name) : 'Groups') + '</h1></header>';
 
-    if (me) {
-      html += '<div class="who" data-tc="' + esc(me.color) + '" style="margin-bottom:10px"><span>' + esc(me.name) + '</span><span style="font:600 14px var(--f-body)">That\'s you</span></div>' +
-        '<div class="btn-row" style="margin-bottom:8px"><button class="btn btn-quiet" data-action="edit-me">Edit details</button><button class="btn btn-quiet" data-action="switch-me">Switch person</button></div>';
+    if (g) {
+      const owner = Store.sel.member(g.ownerId);
+      html += '<p class="lede">' + (S.isOwner ? 'You run this group.' : 'Run by ' + esc(owner ? owner.name : 'someone') + '.') +
+        ' Everyone here sees each other\'s scores and notes.</p>';
+
+      // people who were in the diary before accounts, waiting to be claimed
+      const ph = Store.sel.placeholders();
+      if (ph.length) {
+        html += '<div class="panel claim"><p><strong>Were you in this diary before accounts?</strong> Pick your old name to bring your scores and votes across.</p>' +
+          '<div class="chips" style="margin:0;flex-wrap:wrap">' + ph.map(m =>
+            '<button class="chip" data-action="claim" data-id="' + esc(m.id) + '"><span class="dot" data-tc="' + esc(m.color) + '"></span>' + esc(m.name) + '</button>').join('') +
+          '</div></div>';
+      }
+
+      html += '<h2 class="section-title">People<small>' + U.plural(S.members.length, 'person', 'people') + '</small></h2><div class="group-list">' +
+        S.members.map(m => {
+          const n = S.entries.filter(e => e.userId === m.id).length;
+          const tag = m.id === g.ownerId ? 'Owner' : m.placeholder ? 'Not claimed yet' : '';
+          const remove = S.isOwner && m.id !== S.me
+            ? '<button class="row-x" data-action="remove-member" data-id="' + esc(m.id) + '" aria-label="Remove ' + esc(m.name) + ' from the group">Remove</button>' : '';
+          return '<div class="group-row"><span class="dot" data-tc="' + esc(m.color) + '"></span><span class="group-row-name"><b>' + esc(m.name) + (m.id === S.me ? ' (you)' : '') + '</b>' +
+            '<small>' + U.plural(n, 'entry', 'entries') + (tag ? ', ' + tag.toLowerCase() : '') + '</small></span>' + remove + '</div>';
+        }).join('') + '</div>';
+
+      html += '<div class="panel invite"><p>New people join with this key. Anyone who has it can get in, so only share it with the group.</p>' +
+        '<div class="key" aria-label="Group key">' + esc(formatKey(g.joinKey)) + '</div>' +
+        '<div class="btn-row"><button class="btn btn-primary" data-action="invite">Share invite</button>' +
+        (S.isOwner ? '<button class="btn" data-action="new-key">New key</button>' : '<button class="btn" data-action="copy-key">Copy key</button>') + '</div></div>';
+
+      const votingOpen = S.settings.votingOpen !== 'false';
+      html += '<h2 class="section-title">Awards night</h2><div class="panel">';
+      if (S.isOwner) {
+        html += '<div class="field"><label for="set-group">Group name</label><input id="set-group" class="input" maxlength="40" value="' + esc(g.name) + '"></div>' +
+          '<div class="field"><label for="set-show">Name of the awards</label><input id="set-show" class="input" maxlength="40" value="' + esc(S.settings.showName) + '"></div>' +
+          '<div class="field"><label for="set-razzie">Name of the worst-film award</label><input id="set-razzie" class="input" maxlength="40" value="' + esc(S.settings.razzieName) + '"></div>' +
+          '<label class="switch-row"><span>Voting open<small>Close it just before the ceremony so nobody changes their mind mid-show.</small></span>' +
+          '<span class="switch"><input type="checkbox" id="set-voting"' + (votingOpen ? ' checked' : '') + '><span></span></span></label>' +
+          '<button class="btn btn-primary" data-action="save-settings">Save group settings</button>';
+      } else {
+        html += '<p>The awards are called <strong>' + esc(S.settings.showName) + '</strong> and the worst film gets <strong>' + esc(S.settings.razzieName) + '</strong>. ' +
+          (votingOpen ? 'Voting is open.' : 'Voting has closed.') + ' The group\'s owner can change these.</p>';
+      }
+      html += '</div>';
     }
 
-    html += '<h2 class="section-title">Everyone<small>' + U.plural(S.members.length, 'person', 'people') + '</small></h2><div class="group-list">' +
-      S.members.map(m => {
-        const n = S.entries.filter(e => e.memberId === m.id).length;
-        return '<div class="group-row"><span class="dot" data-tc="' + esc(m.color) + '"></span><b>' + esc(m.name) + '</b><small>' + U.plural(n, 'entry', 'entries') + '</small></div>';
-      }).join('') + '</div>';
-    html += '<div class="panel">' + (demo
-      ? '<p>This is demo data, saved on this phone only. Once the backend is set up, an invite link adds people to the real group.</p>'
-      : '<p>Send someone this link to add them. It carries the group code, so only share it with people in the group.</p><button class="btn btn-primary" data-action="invite">Share invite link</button>') +
-      '</div>';
+    html += '<h2 class="section-title">Your groups</h2><div class="group-list">' +
+      S.groups.map(x => {
+        const n = Store.sel.groupMembers(x.id).length;
+        return '<button class="group-row' + (x.id === S.groupId ? ' is-current' : '') + '" data-action="switch-group" data-id="' + esc(x.id) + '">' +
+          '<span class="group-row-name"><b>' + esc(x.name) + '</b><small>' + U.plural(n, 'person', 'people') + (x.id === S.groupId ? ', showing now' : '') + '</small></span></button>';
+      }).join('') + '</div>' +
+      (S.groups.length ? '' : '<p class="lede">You\'re not in a group yet. Your diary still works on its own.</p>') +
+      '<div class="btn-row" style="margin-bottom:8px"><button class="btn" data-action="create-group">Start a group</button><button class="btn" data-action="join-group">Join with a key</button></div>';
 
-    html += '<h2 class="section-title">Your Notes app</h2><div class="panel"><p>Paste in the reviews you\'ve already written. Reelbook finds each film and pulls out the scores.</p>' +
-      '<button class="btn" data-action="import">Import from Notes</button></div>';
+    html += '<h2 class="section-title">You</h2>';
+    if (me) {
+      html += '<div class="who" data-tc="' + esc(me.color) + '" style="margin-bottom:10px"><span>' + esc(me.name) + '</span>' +
+        '<span style="font:600 13px var(--f-body)">' + esc(me.email || '') + '</span></div>';
+    }
+    html += '<div class="panel"><div class="action-list">' +
+      '<button data-action="edit-me"><span>Name and ticket colour</span></button>' +
+      '<button data-action="import"><span>Import reviews from Notes</span></button>' +
+      (g ? '<button data-action="leave-group" class="is-danger"><span>Leave ' + esc(g.name) + '</span></button>' : '') +
+      '</div></div>';
 
-    const votingOpen = S.settings.votingOpen !== 'false';
-    html += '<h2 class="section-title">Awards night</h2><div class="panel">' +
-      '<div class="field"><label for="set-show">Name of the awards</label><input id="set-show" class="input" maxlength="40" value="' + esc(S.settings.showName) + '"></div>' +
-      '<div class="field"><label for="set-razzie">Name of the worst-film award</label><input id="set-razzie" class="input" maxlength="40" value="' + esc(S.settings.razzieName) + '"></div>' +
-      '<label class="switch-row"><span>Voting open<small>Close it just before the ceremony so nobody changes their mind mid-show.</small></span>' +
-      '<span class="switch"><input type="checkbox" id="set-voting"' + (votingOpen ? ' checked' : '') + '><span></span></span></label>' +
-      '<button class="btn btn-primary" data-action="save-settings">Save awards settings</button></div>';
-
-    html += '<h2 class="section-title">Data</h2><div class="panel">';
+    html += '<h2 class="section-title">Account</h2><div class="panel">';
     if (demo) {
-      html += '<p>' + (Store.hasApi() ? 'You\'re looking at demo data.' : 'No backend is connected yet, so this is running on demo data. Add the Apps Script URL to config.js to go live.') + '</p>' +
-        '<div class="btn-row">' + (Store.hasApi() ? '<button class="btn" data-action="leave-demo">Use the real diary</button>' : '') +
+      html += '<p>' + (Store.hasApi() ? 'You\'re looking at demo data. Accounts are switched off here.' : 'No backend is connected yet, so this is running on demo data. Add the Apps Script URL to config.js to go live.') + '</p>' +
+        '<div class="btn-row">' + (Store.hasApi() ? '<button class="btn" data-action="leave-demo">Use the real app</button>' : '') +
         '<button class="btn btn-danger" data-action="reset-demo"' + (Store.hasApi() ? '' : ' style="grid-column:1/-1"') + '>Reset demo data</button></div>';
     } else {
-      html += '<p>Everything saves to the group\'s Google Sheet. Pull down the latest if someone else has just logged a film.</p>' +
-        '<button class="btn" data-action="refresh"' + (S.syncing ? ' disabled' : '') + '>' + (S.syncing ? 'Refreshing…' : 'Refresh now') + '</button>';
+      html += '<div class="action-list">' +
+        '<button data-action="refresh"' + (S.syncing ? ' disabled' : '') + '><span>' + (S.syncing ? 'Refreshing…' : 'Refresh now') + '</span></button>' +
+        '<button data-action="change-password"><span>Change password</span></button>' +
+        '<button data-action="sign-out"><span>Sign out</span></button>' +
+        '<button data-action="sign-out-all"><span>Sign out on every device</span></button>' +
+        '<button data-action="delete-account" class="is-danger"><span>Delete my account</span></button></div>';
     }
     html += '</div>';
 
@@ -313,30 +378,70 @@
     return html;
   };
 
-  /* --------------------------------------------- welcome + who are you */
+  function formatKey(k) { return String(k || '').replace(/^(.{4})(.+)$/, '$1 $2'); }
+  V.formatKey = formatKey;
 
-  V.welcome = function (error) {
-    return '<div class="welcome">' +
-      '<div class="welcome-stubs"><span data-tc="rose"></span><span data-tc="mint"></span><span data-tc="buff"></span><span data-tc="lilac"></span></div>' +
-      '<h1 class="welcome-title">' + esc((window.REELBOOK_CONFIG || {}).appName || 'Reelbook') + '</h1>' +
-      '<p>Your group\'s film diary, with an awards night at the end of the year.</p>' +
-      '<form data-submit="join-code"><div class="field"><label for="code">Group code</label>' +
-      '<input id="code" class="input" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="12" placeholder="ABC123" required></div>' +
-      (error ? '<p class="error-text" style="margin:-8px 0 14px">' + esc(error) + '</p>' : '') +
-      '<button class="btn btn-primary" type="submit">Open the diary</button></form>' +
-      '<p class="alt">No code? <button class="link" data-action="enter-demo">Look around with demo data</button></p></div>';
-  };
+  /* -------------------------------------------------------- signing in */
 
-  V.whoAreYou = function () {
+  const brand = () => esc((window.REELBOOK_CONFIG || {}).appName || 'Reelbook');
+  const stubs = '<div class="welcome-stubs"><span data-tc="rose"></span><span data-tc="mint"></span><span data-tc="buff"></span><span data-tc="lilac"></span></div>';
+
+  function pwField(id, label, auto) {
+    return '<div class="field"><label for="' + id + '">' + label + '</label><div class="pw-wrap">' +
+      '<input id="' + id + '" class="input" type="password" autocomplete="' + auto + '" minlength="8" required>' +
+      '<button type="button" class="pw-toggle" data-toggle-pw="' + id + '" aria-label="Show password">Show</button></div></div>';
+  }
+
+  V.auth = function (err, info) {
     const S = Store.S;
-    return '<div class="welcome" style="justify-content:flex-start;padding-top:20px">' +
-      '<h1 class="welcome-title" style="font-size:72px">Who\'s this?</h1>' +
-      '<p>Pick yourself so your scores land in the right place. You can switch later.</p>' +
-      (S.members.length ? '<div class="who-list">' + S.members.map(m =>
-        '<button class="who" data-tc="' + esc(m.color) + '" data-action="pick-me" data-id="' + esc(m.id) + '"><span>' + esc(m.name) + '</span></button>').join('') + '</div>' : '') +
-      '<form data-submit="join-name"><div class="field"><label for="newname">' + (S.members.length ? 'Not listed? Add yourself' : 'Your name') + '</label>' +
-      '<input id="newname" class="input" maxlength="40" autocomplete="given-name" placeholder="First name" required></div>' +
-      '<button class="btn' + (S.members.length ? '' : ' btn-primary') + '" type="submit">Join the group</button></form></div>';
+    const v = S.authView;
+    const invited = Store.pendingJoin();
+    const errHtml = err ? '<p class="error-text" role="alert">' + esc(err) + '</p>' : '';
+    const infoHtml = info ? '<p class="info-text" role="status">' + esc(info) + '</p>' : '';
+    const email = esc(V.lastEmail || '');
+    const inviteNote = invited ? '<p class="invite-note">You\'ve been invited to a group. ' + (v === 'signup' ? 'Create your account' : 'Sign in') + ' and you\'ll join it straight away.</p>' : '';
+
+    if (v === 'signup') {
+      return '<div class="welcome auth">' + stubs + '<h1 class="welcome-title is-small">Create your account</h1>' + inviteNote +
+        '<form data-submit="signup" novalidate>' +
+        '<div class="field"><label for="su-name">Your name</label><input id="su-name" class="input" autocomplete="given-name" maxlength="40" required></div>' +
+        '<div class="field"><label for="su-email">Email</label><input id="su-email" class="input" type="email" inputmode="email" autocomplete="email" autocapitalize="off" spellcheck="false" value="' + email + '" required></div>' +
+        pwField('su-pw', 'Password, at least 8 characters', 'new-password') + errHtml +
+        '<button class="btn btn-primary" type="submit">Create account</button></form>' +
+        '<p class="alt">Already have one? <button class="link" data-auth="signin">Sign in</button></p></div>';
+    }
+    if (v === 'signin') {
+      return '<div class="welcome auth">' + stubs + '<h1 class="welcome-title is-small">Sign in</h1>' + inviteNote + infoHtml +
+        '<form data-submit="signin" novalidate>' +
+        '<div class="field"><label for="si-email">Email</label><input id="si-email" class="input" type="email" inputmode="email" autocomplete="username" autocapitalize="off" spellcheck="false" value="' + email + '" required></div>' +
+        pwField('si-pw', 'Password', 'current-password') + errHtml +
+        '<button class="btn btn-primary" type="submit">Sign in</button></form>' +
+        '<p class="alt"><button class="link" data-auth="forgot">Forgot your password?</button></p>' +
+        '<p class="alt">New here? <button class="link" data-auth="signup">Create an account</button></p></div>';
+    }
+    if (v === 'forgot') {
+      return '<div class="welcome auth">' + stubs + '<h1 class="welcome-title is-small">Reset your password</h1>' +
+        '<p>We\'ll email you a 6-digit code.</p>' +
+        '<form data-submit="forgot" novalidate>' +
+        '<div class="field"><label for="fp-email">Email</label><input id="fp-email" class="input" type="email" inputmode="email" autocomplete="email" autocapitalize="off" spellcheck="false" value="' + email + '" required></div>' +
+        errHtml + '<button class="btn btn-primary" type="submit">Email me a code</button></form>' +
+        '<p class="alt"><button class="link" data-auth="signin">Back to sign in</button></p></div>';
+    }
+    if (v === 'reset') {
+      return '<div class="welcome auth">' + stubs + '<h1 class="welcome-title is-small">Enter your code</h1>' +
+        '<p>If there\'s an account for <strong>' + email + '</strong>, a code is on its way. It works for 15 minutes. Check your junk folder if it hasn\'t arrived.</p>' +
+        '<form data-submit="reset" novalidate>' +
+        '<div class="field"><label for="rp-code">6-digit code</label><input id="rp-code" class="input code-input" inputmode="numeric" autocomplete="one-time-code" maxlength="7" required></div>' +
+        pwField('rp-pw', 'New password, at least 8 characters', 'new-password') + errHtml +
+        '<button class="btn btn-primary" type="submit">Set new password</button></form>' +
+        '<p class="alt"><button class="link" data-auth="forgot">Send a new code</button></p></div>';
+    }
+    return '<div class="welcome">' + stubs +
+      '<h1 class="welcome-title">' + brand() + '</h1>' +
+      '<p>Log every film you watch once, share it with each of your groups, and end the year with an awards night.</p>' + inviteNote +
+      '<div class="auth-buttons"><button class="btn btn-primary" data-auth="signup">Create an account</button>' +
+      '<button class="btn" data-auth="signin">Sign in</button></div>' +
+      '<p class="alt">Just looking? <button class="link" data-action="enter-demo">Try it with demo data</button></p></div>';
   };
 
   V.skeleton = function () {

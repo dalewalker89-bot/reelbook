@@ -126,6 +126,7 @@
     const el = document.getElementById('toast');
     el.textContent = msg;
     el.classList.toggle('is-error', !!isError);
+    el.classList.toggle('is-top', !!U.topSheet());
     el.classList.add('is-on');
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => el.classList.remove('is-on'), isError ? 4200 : 2600);

@@ -1,6 +1,6 @@
-/* Offline shell: the app opens instantly and works without signal; data still comes from the API.
-   Bump VERSION whenever you change any file so phones pick up the update. */
-const VERSION = 'reelbook-v2';
+/* Offline shell: the app loads the latest files when online and falls back to the cache without signal.
+   Bump VERSION when you change the file list below. */
+const VERSION = 'reelbook-v3';
 const SHELL = [
   './',
   'index.html',
@@ -74,15 +74,21 @@ self.addEventListener('fetch', event => {
     return;
   }
 
-  // App shell: serve from cache, refresh in the background
+  // App shell: network first so updates land on the next open, cache when offline or slow
   if (url.origin === self.location.origin) {
     event.respondWith(caches.open(VERSION).then(async cache => {
-      const hit = await cache.match(req, { ignoreSearch: req.mode === 'navigate' });
-      const network = fetch(req).then(res => {
+      const fromNetwork = fetch(req).then(res => {
         if (res.ok) cache.put(req, res.clone());
         return res;
-      }).catch(() => hit);
-      return hit || network;
+      });
+      fromNetwork.catch(() => { /* handled below */ });
+      const timeout = new Promise(resolve => setTimeout(resolve, 3500));
+      try {
+        const res = await Promise.race([fromNetwork, timeout]);
+        if (res) return res;
+      } catch (e) { /* offline */ }
+      const hit = await cache.match(req, { ignoreSearch: req.mode === 'navigate' });
+      return hit || fromNetwork;
     }));
   }
 });

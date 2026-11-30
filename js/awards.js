@@ -145,7 +145,7 @@
 
     /* Member awards */
     const perMember = S.members.map(m => {
-      const mine = yearEntries.filter(e => e.memberId === m.id);
+      const mine = yearEntries.filter(e => e.userId === m.id);
       const minutes = mine.reduce((sum, e) => sum + (Number((S.films[e.tmdbId] || {}).runtime) || 0), 0);
       return { m, count: mine.length, minutes, avg: U.mean(mine.map(e => Number(e.score))) };
     }).filter(x => x.count > 0);

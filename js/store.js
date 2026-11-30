@@ -1,22 +1,26 @@
-/* App state, the API client, and the local demo backend that mimics it. */
+/* App state, accounts, the API client, and a local demo backend that follows the same rules. */
 (function () {
   const CFG = window.REELBOOK_CONFIG || {};
-  const KEYS = { code: 'rb.code', me: 'rb.me', cache: 'rb.cache.v1', demo: 'rb.demo.v1', demoMe: 'rb.demo.me' };
+  const KEYS = { token: 'rb.token', group: 'rb.group', cache: 'rb.cache.v2', demo: 'rb.demo.v2', join: 'rb.join' };
+  const OLD_KEYS = ['rb.code', 'rb.me', 'rb.cache.v1', 'rb.demo.v1', 'rb.demo.me'];
   const DEFAULT_SETTINGS = { showName: 'The Reelies', razzieName: 'The Razzle', votingOpen: 'true' };
   const COLORS = ['rose', 'mint', 'buff', 'lilac', 'sky', 'peach'];
+  const KDF_ROUNDS = 600000;
 
   const S = {
     mode: CFG.apiUrl ? 'live' : 'demo',
-    code: '',
-    me: '',
-    members: [],
-    films: {},
-    entries: [],
-    votes: [],
-    settings: Object.assign({}, DEFAULT_SETTINGS),
+    token: '',
+    me: '',            // my user id
+    meUser: null,
+    // everything the server sent, across all my groups
+    users: [], groups: [], memberships: [], allEntries: [], allVotes: [], films: {},
+    // the current group, worked out by derive()
+    groupId: '', group: null, members: [], entries: [], votes: [],
+    settings: Object.assign({}, DEFAULT_SETTINGS), isOwner: false,
     tmdbReady: true,
     loaded: false,
     syncing: false,
+    authView: 'welcome',
     year: new Date().getFullYear(),
     tab: 'diary',
     filter: 'all',
@@ -33,32 +37,78 @@
     return e;
   }
 
-  /* ------------------------------------------------------------ data */
+  /* ------------------------------------------------------------ state */
+
+  function derive() {
+    if (!S.groups.some(g => g.id === S.groupId)) S.groupId = S.groups.length ? S.groups[0].id : '';
+    S.group = S.groups.find(g => g.id === S.groupId) || null;
+    if (S.group) {
+      const ms = S.memberships.filter(m => m.groupId === S.groupId)
+        .sort((a, b) => String(a.joinedAt).localeCompare(String(b.joinedAt)));
+      S.members = ms.map(m => S.users.find(u => u.id === m.userId)).filter(Boolean);
+      S.settings = Object.assign({}, DEFAULT_SETTINGS, S.group.settings || {});
+      S.isOwner = S.group.ownerId === S.me;
+      S.votes = S.allVotes.filter(v => v.groupId === S.groupId);
+    } else {
+      S.members = S.meUser ? [S.meUser] : [];
+      S.settings = Object.assign({}, DEFAULT_SETTINGS);
+      S.isOwner = false;
+      S.votes = [];
+    }
+    const ids = {};
+    S.members.forEach(m => { ids[m.id] = true; });
+    if (S.me) ids[S.me] = true;
+    S.entries = S.allEntries.filter(e => ids[e.userId]);
+    if (S.filter !== 'all' && !ids[S.filter]) S.filter = 'all';
+  }
 
   function applyData(d) {
-    S.members = d.members || [];
+    S.meUser = d.me;
+    S.me = d.me ? d.me.id : '';
+    S.users = d.users || [];
+    S.groups = d.groups || [];
+    S.memberships = d.memberships || [];
     S.films = {};
     (d.films || []).forEach(f => { S.films[f.tmdbId] = f; });
-    S.entries = d.entries || [];
-    S.votes = d.votes || [];
-    S.settings = Object.assign({}, DEFAULT_SETTINGS, d.settings || {});
+    S.allEntries = d.entries || [];
+    S.allVotes = d.votes || [];
     if ('tmdbReady' in d) S.tmdbReady = d.tmdbReady;
     S.loaded = true;
+    derive();
   }
 
   function snapshot() {
     return {
-      members: S.members,
-      films: Object.keys(S.films).map(k => S.films[k]),
-      entries: S.entries,
-      votes: S.votes,
-      settings: S.settings,
-      tmdbReady: S.tmdbReady
+      me: S.meUser, users: S.users, groups: S.groups, memberships: S.memberships,
+      films: Object.keys(S.films).map(k => S.films[k]), entries: S.allEntries, votes: S.allVotes, tmdbReady: S.tmdbReady
     };
   }
 
   function persist() {
-    if (S.mode === 'live') U.store.set(KEYS.cache, snapshot());
+    if (S.mode === 'live' && S.token) U.store.set(KEYS.cache, snapshot());
+  }
+
+  function changed() {
+    derive();
+    persist();
+    emit();
+  }
+
+  /* ------------------------------------------------- password stretching */
+
+  /** PBKDF2-SHA256 on the phone, salted with the email. Only the result ever leaves the device. */
+  async function deriveKey(email, password) {
+    if (!window.crypto || !crypto.subtle) throw apiError('Open Reelbook from its https:// address to sign in.', 'INSECURE');
+    const enc = new TextEncoder();
+    const base = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveBits']);
+    const bits = await crypto.subtle.deriveBits(
+      { name: 'PBKDF2', salt: enc.encode('reelbook:' + String(email).trim().toLowerCase()), iterations: KDF_ROUNDS, hash: 'SHA-256' },
+      base, 256);
+    return Array.from(new Uint8Array(bits)).map(b => b.toString(16).padStart(2, '0')).join('');
+  }
+
+  function checkPassword(pw) {
+    if (String(pw || '').length < 8) throw apiError('Passwords need at least 8 characters.', 'VALIDATION');
   }
 
   /* ------------------------------------------------------ live API */
@@ -73,11 +123,11 @@
         redirect: 'follow',
         // text/plain keeps this a "simple" request, so the browser skips the CORS preflight Apps Script can't answer
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify(Object.assign({ action: action, code: S.code }, params || {})),
+        body: JSON.stringify(Object.assign({ action: action }, S.token ? { token: S.token } : {}, params || {})),
         signal: ctrl ? ctrl.signal : undefined
       });
     } catch (e) {
-      throw apiError(e.name === 'AbortError' ? 'The server took too long to answer. Try again.' : 'Could not reach the diary. Check your connection.', 'NETWORK');
+      throw apiError(e.name === 'AbortError' ? 'The server took too long to answer. Try again.' : 'Could not reach Reelbook. Check your connection.', 'NETWORK');
     } finally {
       clearTimeout(timer);
     }
@@ -85,19 +135,23 @@
     try { body = await res.json(); } catch (e) {
       throw apiError('The server replied with something unexpected. Check the web app is deployed with access set to Anyone.', 'BAD_RESPONSE');
     }
-    if (!body.ok) throw apiError(body.error || 'Something went wrong on the server.', body.code);
+    if (!body.ok) {
+      if (body.code === 'AUTH') signOutLocal();
+      throw apiError(body.error || 'Something went wrong on the server.', body.code);
+    }
     return body.data;
   }
 
-  /* ---------------------------------------- demo backend (same contract) */
+  /* ---------------------------------------- demo backend (same rules) */
 
   let DB = null;
+  const ME_DEMO = 'm-ellie';
   function demoDb() {
     if (DB) return DB;
     const saved = U.store.get(KEYS.demo, null);
     const src = saved || window.DEMO_DATA;
     DB = JSON.parse(JSON.stringify({
-      members: src.members, films: src.films, entries: src.entries, votes: src.votes, settings: src.settings
+      users: src.users, groups: src.groups, memberships: src.memberships, films: src.films, entries: src.entries, votes: src.votes
     }));
     return DB;
   }
@@ -125,7 +179,7 @@
       .map(x => ({ tmdbId: x.f.tmdbId, title: x.f.title, year: x.f.year, poster: '', overview: x.f.director ? 'Directed by ' + x.f.director : '', votes: 0 }));
   }
 
-  function demoEnsureFilm(id) {
+  function demoFilm(id) {
     const db = demoDb();
     let film = db.films.find(f => f.tmdbId === id);
     if (!film) {
@@ -135,43 +189,107 @@
     }
     return film;
   }
+  function demoMember(groupId) {
+    const db = demoDb();
+    const g = db.groups.find(x => x.id === groupId);
+    if (!g || !db.memberships.some(m => m.groupId === groupId && m.userId === ME_DEMO)) throw apiError('You\'re not in that group.', 'FORBIDDEN');
+    return g;
+  }
+  function demoOwner(groupId) {
+    const g = demoMember(groupId);
+    if (g.ownerId !== ME_DEMO) throw apiError('Only the group\'s owner can do that. In this demo, Ellie owns The Sisters.', 'FORBIDDEN');
+    return g;
+  }
+  const demoKey = () => Array.from({ length: 8 }, () => 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[Math.floor(Math.random() * 32)]).join('');
+  const noAccounts = () => { throw apiError('Accounts are switched off in demo mode.', 'DEMO'); };
 
   const DEMO = {
-    ping: () => ({ version: 'demo', tmdbReady: true, groupReady: true }),
-    bootstrap: () => Object.assign(JSON.parse(JSON.stringify(demoDb())), { tmdbReady: true }),
-    join(p) {
+    bootstrap() {
+      const db = demoDb();
+      const mine = db.memberships.filter(m => m.userId === ME_DEMO).map(m => m.groupId);
+      const memberships = db.memberships.filter(m => mine.indexOf(m.groupId) >= 0);
+      const ids = {};
+      ids[ME_DEMO] = true;
+      memberships.forEach(m => { ids[m.userId] = true; });
+      const me = Object.assign({}, db.users.find(u => u.id === ME_DEMO), { email: 'ellie@example.com' });
+      return {
+        me, users: db.users.filter(u => ids[u.id]).map(u => u.id === ME_DEMO ? me : u),
+        groups: db.groups.filter(g => mine.indexOf(g.id) >= 0), memberships,
+        films: db.films, entries: db.entries.filter(e => ids[e.userId]),
+        votes: db.votes.filter(v => mine.indexOf(v.groupId) >= 0), tmdbReady: true
+      };
+    },
+    updateMe(p) {
+      const u = demoDb().users.find(x => x.id === ME_DEMO);
+      if (p.name !== undefined) u.name = String(p.name).trim().slice(0, 40) || u.name;
+      if (p.color && COLORS.indexOf(p.color) >= 0) u.color = p.color;
+      return u;
+    },
+    createGroup(p) {
       const db = demoDb();
       const name = String(p.name || '').trim().slice(0, 40);
-      if (!name) throw apiError('Add a name first.', 'VALIDATION');
-      const existing = db.members.find(m => m.name.toLowerCase() === name.toLowerCase());
-      if (existing) return existing;
-      const used = db.members.map(m => m.color);
-      const m = { id: uuid(), name, color: COLORS.indexOf(p.color) >= 0 ? p.color : (COLORS.find(c => used.indexOf(c) < 0) || 'rose'), createdAt: new Date().toISOString() };
-      db.members.push(m);
-      return m;
+      if (!name) throw apiError('Give the group a name.', 'VALIDATION');
+      const g = { id: uuid(), name, joinKey: demoKey(), ownerId: ME_DEMO, createdAt: new Date().toISOString(), settings: Object.assign({}, DEFAULT_SETTINGS) };
+      db.groups.push(g);
+      db.memberships.push({ id: g.id + '|' + ME_DEMO, groupId: g.id, userId: ME_DEMO, role: 'owner', joinedAt: g.createdAt });
+      return { groupId: g.id };
     },
-    updateMember(p) {
-      const m = demoDb().members.find(x => x.id === p.id);
-      if (!m) throw apiError('That person is not in the group.', 'NOT_FOUND');
-      if (p.name !== undefined) m.name = String(p.name).trim().slice(0, 40) || m.name;
-      if (p.color && COLORS.indexOf(p.color) >= 0) m.color = p.color;
-      return m;
+    joinGroup(p) {
+      const db = demoDb();
+      const key = String(p.key || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+      const g = db.groups.find(x => x.joinKey === key);
+      if (!g) throw apiError('No group uses that key. In the demo, try FRIDAY22 after leaving Film Friday.', 'BAD_KEY');
+      if (db.memberships.some(m => m.groupId === g.id && m.userId === ME_DEMO)) return { groupId: g.id, already: true, name: g.name };
+      db.memberships.push({ id: g.id + '|' + ME_DEMO, groupId: g.id, userId: ME_DEMO, role: 'member', joinedAt: new Date().toISOString() });
+      return { groupId: g.id, name: g.name };
     },
+    leaveGroup(p) {
+      const db = demoDb();
+      const g = demoMember(p.groupId);
+      db.memberships = db.memberships.filter(m => !(m.groupId === g.id && m.userId === ME_DEMO));
+      db.votes = db.votes.filter(v => !(v.groupId === g.id && v.voterId === ME_DEMO));
+      if (g.ownerId === ME_DEMO) {
+        const heir = db.memberships.find(m => m.groupId === g.id);
+        if (heir) { g.ownerId = heir.userId; heir.role = 'owner'; } else db.groups = db.groups.filter(x => x.id !== g.id);
+      }
+      return { left: true };
+    },
+    removeMember(p) {
+      const db = demoDb();
+      const g = demoOwner(p.groupId);
+      db.memberships = db.memberships.filter(m => !(m.groupId === g.id && m.userId === p.userId));
+      db.votes = db.votes.filter(v => !(v.groupId === g.id && v.voterId === p.userId));
+      return { removed: true };
+    },
+    regenerateKey(p) { const g = demoOwner(p.groupId); g.joinKey = demoKey(); return { joinKey: g.joinKey }; },
+    updateGroup(p) {
+      const g = demoOwner(p.groupId);
+      if (p.name !== undefined) g.name = String(p.name).trim().slice(0, 40) || g.name;
+      const s = p.settings || {};
+      Object.keys(s).forEach(k => {
+        if (k in DEFAULT_SETTINGS) g.settings[k] = k === 'votingOpen' ? String(s[k] === true || s[k] === 'true') : (String(s[k]).trim().slice(0, 40) || DEFAULT_SETTINGS[k]);
+      });
+      return g;
+    },
+    claimLegacy: () => { throw apiError('There are no old names to claim in the demo.', 'DEMO'); },
     search: p => catalogueSearch(p.q, p.year),
     searchMany: p => (p.queries || []).map(x => catalogueSearch(x.q, x.year).slice(0, 5)),
     saveEntry(p) {
       const db = demoDb();
-      const e = p.entry;
-      const film = demoEnsureFilm(Number(e.tmdbId));
+      const e = Object.assign({}, p.entry, { userId: ME_DEMO });
+      const film = demoFilm(Number(e.tmdbId));
       const now = new Date().toISOString();
       let entry = e.id && db.entries.find(x => x.id === e.id);
+      if (entry && entry.userId !== ME_DEMO) throw apiError('You can only change your own entries.', 'FORBIDDEN');
       if (entry) Object.assign(entry, e, { updatedAt: now });
       else { entry = Object.assign({}, e, { id: uuid(), createdAt: now, updatedAt: now }); db.entries.push(entry); }
       return { entry, film };
     },
     deleteEntry(p) {
       const db = demoDb();
-      db.entries = db.entries.filter(e => e.id !== p.id);
+      const e = db.entries.find(x => x.id === p.id);
+      if (e && e.userId !== ME_DEMO) throw apiError('You can only delete your own entries.', 'FORBIDDEN');
+      db.entries = db.entries.filter(x => x.id !== p.id);
       return { deleted: true };
     },
     importEntries(p) {
@@ -179,8 +297,8 @@
       const now = new Date().toISOString();
       const films = {};
       const entries = (p.entries || []).map(e => {
-        films[e.tmdbId] = demoEnsureFilm(Number(e.tmdbId));
-        const entry = Object.assign({}, e, { id: uuid(), createdAt: now, updatedAt: now });
+        films[e.tmdbId] = demoFilm(Number(e.tmdbId));
+        const entry = Object.assign({}, e, { userId: ME_DEMO, id: uuid(), createdAt: now, updatedAt: now });
         db.entries.push(entry);
         return entry;
       });
@@ -188,39 +306,60 @@
     },
     vote(p) {
       const db = demoDb();
-      if (db.settings.votingOpen === 'false') throw apiError('Voting has closed for this year.', 'VOTING_CLOSED');
-      const id = [p.year, p.category, p.voterId].join('|');
+      const g = demoMember(p.groupId);
+      if (g.settings.votingOpen === 'false') throw apiError('Voting has closed for this group.', 'VOTING_CLOSED');
+      const id = [g.id, p.year, p.category, ME_DEMO].join('|');
       db.votes = db.votes.filter(v => v.id !== id);
       if (!p.nomineeKey) return { id, removed: true };
-      const v = { id, year: Number(p.year), category: p.category, voterId: p.voterId, nomineeKey: p.nomineeKey, updatedAt: new Date().toISOString() };
+      const v = { id, groupId: g.id, year: Number(p.year), category: p.category, voterId: ME_DEMO, nomineeKey: p.nomineeKey, updatedAt: new Date().toISOString() };
       db.votes.push(v);
       return v;
     },
-    saveSettings(p) {
-      const db = demoDb();
-      Object.keys(p.settings || {}).forEach(k => {
-        if (k in DEFAULT_SETTINGS) db.settings[k] = k === 'votingOpen' ? String(p.settings[k] === true || p.settings[k] === 'true') : String(p.settings[k]).slice(0, 40);
-      });
-      return db.settings;
-    }
+    signup: noAccounts, login: noAccounts, requestReset: noAccounts, resetPassword: noAccounts,
+    changePassword: noAccounts, logout: noAccounts, logoutAll: noAccounts, deleteAccount: noAccounts
   };
 
   async function demo(action, params) {
     await new Promise(r => setTimeout(r, action === 'search' ? 120 : 220));
     if (!DEMO[action]) throw apiError('Unknown action ' + action, 'BAD_ACTION');
     const out = DEMO[action](JSON.parse(JSON.stringify(params || {})));
-    if (['join', 'updateMember', 'saveEntry', 'deleteEntry', 'importEntries', 'vote', 'saveSettings'].indexOf(action) >= 0) saveDemo();
+    if (action !== 'bootstrap' && action !== 'search' && action !== 'searchMany') saveDemo();
     return JSON.parse(JSON.stringify(out));
   }
 
   const call = (action, params) => (S.mode === 'demo' ? demo : live)(action, params);
 
+  /* ------------------------------------------------------- sessions */
+
+  function setSession(token) {
+    S.token = token;
+    U.store.set(KEYS.token, token);
+  }
+
+  function signOutLocal() {
+    S.token = '';
+    S.loaded = false;
+    S.meUser = null;
+    S.me = '';
+    S.users = []; S.groups = []; S.memberships = []; S.allEntries = []; S.allVotes = []; S.films = {};
+    S.authView = 'signin';
+    U.store.del(KEYS.token);
+    U.store.del(KEYS.cache);
+    derive();
+  }
+
   /* ------------------------------------------------------ selectors */
 
   const sel = {
-    member: id => S.members.find(m => m.id === id),
-    meMember: () => S.members.find(m => m.id === S.me),
+    member: id => S.users.find(m => m.id === id),
+    meMember: () => S.meUser,
     film: id => S.films[id],
+    group: id => S.groups.find(g => g.id === id),
+    groupMembers(groupId) {
+      return S.memberships.filter(m => m.groupId === groupId).map(m => S.users.find(u => u.id === m.userId)).filter(Boolean);
+    },
+    placeholders: () => S.members.filter(m => m.placeholder),
+    mine: () => S.allEntries.filter(e => e.userId === S.me),
     years() {
       const set = new Set([new Date().getFullYear()]);
       S.entries.forEach(e => { const y = Number(String(e.watchedDate).slice(0, 4)); if (y) set.add(y); });
@@ -231,10 +370,10 @@
       return S.entries.filter(e => String(e.watchedDate).slice(0, 4) === y);
     },
     /** One row per film watched in the year, with each person's score (their mean if they watched it twice). */
-    filmRows(year, memberId) {
+    filmRows(year, userId) {
       const map = new Map();
       sel.yearEntries(year).forEach(e => {
-        if (memberId && memberId !== 'all' && e.memberId !== memberId) return;
+        if (userId && userId !== 'all' && e.userId !== userId) return;
         let row = map.get(e.tmdbId);
         if (!row) { row = { tmdbId: e.tmdbId, film: S.films[e.tmdbId] || { tmdbId: e.tmdbId, title: 'Loading…' }, entries: [], lastDate: '' }; map.set(e.tmdbId, row); }
         row.entries.push(e);
@@ -243,7 +382,7 @@
       const rows = Array.from(map.values());
       rows.forEach(row => {
         const by = {};
-        row.entries.forEach(e => { (by[e.memberId] = by[e.memberId] || []).push(Number(e.score)); });
+        row.entries.forEach(e => { (by[e.userId] = by[e.userId] || []).push(Number(e.score)); });
         row.byMember = {};
         Object.keys(by).forEach(id => { row.byMember[id] = U.mean(by[id]); });
         const scores = Object.keys(row.byMember).map(k => row.byMember[k]);
@@ -266,56 +405,54 @@
     emit,
     isDemo: () => S.mode === 'demo',
     hasApi: () => !!CFG.apiUrl,
+    signedIn: () => S.mode === 'demo' || !!S.token,
 
     init() {
-      if (S.mode === 'demo') {
-        S.me = U.store.get(KEYS.demoMe, 'm-ellie');
-        return;
-      }
-      S.code = U.store.get(KEYS.code, '');
-      S.me = U.store.get(KEYS.me, '');
+      OLD_KEYS.forEach(k => U.store.del(k));
+      S.groupId = U.store.get(KEYS.group, '');
+      if (S.mode === 'demo') return;
+      S.token = U.store.get(KEYS.token, '');
       const cached = U.store.get(KEYS.cache, null);
-      if (cached && S.code) applyData(cached);
+      if (cached && S.token) applyData(cached);
     },
 
-    setCode(code) {
-      S.code = String(code || '').trim().toUpperCase();
-      U.store.set(KEYS.code, S.code);
-    },
+    setAuthView(v) { S.authView = v; emit(); },
 
-    setMe(id) {
-      S.me = id;
-      U.store.set(S.mode === 'demo' ? KEYS.demoMe : KEYS.me, id);
+    pendingJoin: () => U.store.get(KEYS.join, ''),
+    setPendingJoin(key) { if (key) U.store.set(KEYS.join, key); else U.store.del(KEYS.join); },
+
+    setGroup(id) {
+      S.groupId = id;
+      U.store.set(KEYS.group, id);
+      S.filter = 'all';
+      derive();
       emit();
     },
 
     enterDemo() {
       S.mode = 'demo';
       DB = null;
-      S.me = U.store.get(KEYS.demoMe, 'm-ellie');
+      S.loaded = false;
     },
 
     leaveDemo() {
       if (!CFG.apiUrl) return false;
       S.mode = 'live';
       S.loaded = false;
+      S.authView = 'welcome';
       Store.init();
       return true;
     },
 
     resetDemo() {
       U.store.del(KEYS.demo);
-      U.store.del(KEYS.demoMe);
       DB = null;
-      S.me = 'm-ellie';
     },
 
     async refresh() {
       S.syncing = true;
       try {
-        const data = await call('bootstrap');
-        applyData(data);
-        if (S.me && !sel.member(S.me)) S.me = '';
+        applyData(await call('bootstrap'));
         persist();
       } finally {
         S.syncing = false;
@@ -323,64 +460,133 @@
       }
     },
 
-    async join(name, color) {
-      const m = await call('join', { name, color });
-      if (!sel.member(m.id)) S.members.push(m);
-      Store.setMe(m.id);
-      persist();
+    /* ---- accounts */
+    async signup(email, name, password) {
+      checkPassword(password);
+      if (!String(name || '').trim()) throw apiError('Add your name.', 'VALIDATION');
+      const key = await deriveKey(email, password);
+      const res = await call('signup', { email, name, key });
+      setSession(res.token);
+      await Store.refresh();
+    },
+    async login(email, password) {
+      const key = await deriveKey(email, password);
+      const res = await call('login', { email, key });
+      setSession(res.token);
+      await Store.refresh();
+    },
+    requestReset: email => call('requestReset', { email }),
+    async resetPassword(email, code, password) {
+      checkPassword(password);
+      const key = await deriveKey(email, password);
+      const res = await call('resetPassword', { email, resetCode: code, key });
+      setSession(res.token);
+      await Store.refresh();
+    },
+    async changePassword(oldPw, newPw) {
+      checkPassword(newPw);
+      const email = S.meUser.email;
+      const [oldKey, newKey] = await Promise.all([deriveKey(email, oldPw), deriveKey(email, newPw)]);
+      await call('changePassword', { oldKey, newKey });
+    },
+    async logout(everywhere) {
+      try { await call(everywhere ? 'logoutAll' : 'logout'); } catch (e) { /* signed out locally either way */ }
+      signOutLocal();
       emit();
-      return m;
+    },
+    async deleteAccount(password) {
+      const key = await deriveKey(S.meUser.email, password);
+      await call('deleteAccount', { key });
+      signOutLocal();
+      S.authView = 'welcome';
+      emit();
+    },
+    async updateMe(patch) {
+      const u = await call('updateMe', patch);
+      S.meUser = Object.assign({}, S.meUser, u);
+      S.users = S.users.map(x => x.id === u.id ? Object.assign({}, x, u) : x);
+      changed();
+      return u;
     },
 
-    async updateMember(id, patch) {
-      const m = await call('updateMember', Object.assign({ id }, patch));
-      const i = S.members.findIndex(x => x.id === id);
-      if (i >= 0) S.members[i] = m;
-      persist();
-      emit();
-      return m;
+    /* ---- groups */
+    async createGroup(name) {
+      const res = await call('createGroup', { name });
+      await Store.refresh();
+      Store.setGroup(res.groupId);
+      return res;
+    },
+    async joinGroup(key) {
+      const res = await call('joinGroup', { key });
+      await Store.refresh();
+      Store.setGroup(res.groupId);
+      return res;
+    },
+    async leaveGroup(groupId) {
+      await call('leaveGroup', { groupId });
+      await Store.refresh();
+    },
+    async removeMember(userId) {
+      await call('removeMember', { groupId: S.groupId, userId });
+      await Store.refresh();
+    },
+    async regenerateKey() {
+      const res = await call('regenerateKey', { groupId: S.groupId });
+      S.groups = S.groups.map(g => g.id === S.groupId ? Object.assign({}, g, { joinKey: res.joinKey }) : g);
+      changed();
+      return res.joinKey;
+    },
+    async updateGroup(patch) {
+      const g = await call('updateGroup', Object.assign({ groupId: S.groupId }, patch));
+      S.groups = S.groups.map(x => x.id === g.id ? Object.assign({}, x, g) : x);
+      changed();
+    },
+    async claimLegacy(placeholderId) {
+      const res = await call('claimLegacy', { groupId: S.groupId, placeholderId });
+      await Store.refresh();
+      return res;
     },
 
+    /* ---- diary */
     search: (q, year) => call('search', { q, year }),
     searchMany: queries => call('searchMany', { queries }),
 
     /** Optimistic: the diary updates immediately, then reconciles with the server. */
     async saveEntry(entry, filmHint) {
+      entry = Object.assign({}, entry, { userId: S.me });
       const isNew = !entry.id;
-      const before = isNew ? null : Object.assign({}, S.entries.find(e => e.id === entry.id));
+      const before = isNew ? null : Object.assign({}, S.allEntries.find(e => e.id === entry.id));
       const tempId = isNew ? 'tmp-' + Date.now() : entry.id;
-      const local = Object.assign({}, entry, { id: tempId });
       let addedFilm = false;
       if (!S.films[entry.tmdbId] && filmHint) { S.films[entry.tmdbId] = Object.assign({ cast: [] }, filmHint); addedFilm = true; }
-      if (isNew) S.entries.push(local);
-      else S.entries = S.entries.map(e => e.id === entry.id ? Object.assign({}, e, local) : e);
-      emit();
+      if (isNew) S.allEntries.push(Object.assign({}, entry, { id: tempId }));
+      else S.allEntries = S.allEntries.map(e => e.id === entry.id ? Object.assign({}, e, entry) : e);
+      derive(); emit();
       try {
         const res = await call('saveEntry', { entry });
         S.films[res.film.tmdbId] = res.film;
-        S.entries = S.entries.map(e => e.id === tempId ? res.entry : e);
-        persist();
-        emit();
+        S.allEntries = S.allEntries.map(e => e.id === tempId ? res.entry : e);
+        changed();
         return res.entry;
       } catch (err) {
-        if (isNew) S.entries = S.entries.filter(e => e.id !== tempId);
-        else S.entries = S.entries.map(e => e.id === entry.id ? before : e);
+        if (isNew) S.allEntries = S.allEntries.filter(e => e.id !== tempId);
+        else S.allEntries = S.allEntries.map(e => e.id === entry.id ? before : e);
         if (addedFilm) delete S.films[entry.tmdbId];
-        emit();
+        derive(); emit();
         throw err;
       }
     },
 
     async deleteEntry(id) {
-      const removed = S.entries.find(e => e.id === id);
-      S.entries = S.entries.filter(e => e.id !== id);
-      emit();
+      const removed = S.allEntries.find(e => e.id === id);
+      S.allEntries = S.allEntries.filter(e => e.id !== id);
+      derive(); emit();
       try {
-        await call('deleteEntry', { id, memberId: removed && removed.memberId });
+        await call('deleteEntry', { id });
         persist();
       } catch (err) {
-        if (removed) S.entries.push(removed);
-        emit();
+        if (removed) S.allEntries.push(removed);
+        derive(); emit();
         throw err;
       }
     },
@@ -388,37 +594,28 @@
     async importEntries(list) {
       const res = await call('importEntries', { entries: list });
       (res.films || []).forEach(f => { S.films[f.tmdbId] = f; });
-      S.entries = S.entries.concat(res.entries || []);
-      persist();
-      emit();
+      S.allEntries = S.allEntries.concat(res.entries || []);
+      changed();
       return res;
     },
 
     async vote(year, category, nomineeKey) {
-      const id = [year, category, S.me].join('|');
-      const prev = S.votes.find(v => v.id === id);
-      S.votes = S.votes.filter(v => v.id !== id);
-      if (nomineeKey) S.votes.push({ id, year, category, voterId: S.me, nomineeKey, updatedAt: new Date().toISOString() });
-      emit();
+      const groupId = S.groupId;
+      const id = [groupId, year, category, S.me].join('|');
+      const prev = S.allVotes.find(v => v.id === id);
+      S.allVotes = S.allVotes.filter(v => v.id !== id);
+      if (nomineeKey) S.allVotes.push({ id, groupId, year, category, voterId: S.me, nomineeKey, updatedAt: new Date().toISOString() });
+      derive(); emit();
       try {
-        await call('vote', { year, category, voterId: S.me, nomineeKey });
+        await call('vote', { groupId, year, category, nomineeKey });
         persist();
       } catch (err) {
-        S.votes = S.votes.filter(v => v.id !== id);
-        if (prev) S.votes.push(prev);
-        emit();
+        S.allVotes = S.allVotes.filter(v => v.id !== id);
+        if (prev) S.allVotes.push(prev);
+        derive(); emit();
         throw err;
       }
-    },
-
-    async saveSettings(patch) {
-      const s = await call('saveSettings', { settings: patch });
-      S.settings = Object.assign({}, DEFAULT_SETTINGS, s);
-      persist();
-      emit();
-    },
-
-    ping: () => call('ping')
+    }
   };
 
   window.Store = Store;
