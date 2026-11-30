@@ -63,29 +63,56 @@
       }).join('');
     }
 
+    // "Dune 2021" searches for Dune released in 2021
+    function parse(q) {
+      const m = q.match(/^(.*\S)\s+\(?((?:19|20)\d{2})\)?$/);
+      return { query: m ? m[1] : q, year: m ? m[2] : '' };
+    }
+
+    function show(res, q) {
+      out.classList.remove('is-loading');
+      found = {};
+      res.forEach(r => { found[r.tmdbId] = r; });
+      out.innerHTML = res.length ? res.map(r => resultRow(r)).join('')
+        : '<div class="muted-block">Nothing called "' + esc(q) + '". Check the spelling or try fewer words.</div>';
+    }
+
+    /** Films the group has already logged, matched instantly while TMDB is asked. */
+    function localMatches(query) {
+      const nq = query.toLowerCase();
+      const films = Store.S.films;
+      return Object.keys(films).map(k => films[k])
+        .filter(f => f.title && f.title.toLowerCase().indexOf(nq) >= 0)
+        .slice(0, 4)
+        .map(f => ({ tmdbId: f.tmdbId, title: f.title, year: f.year, poster: f.poster, overview: f.director ? 'Directed by ' + f.director : '' }));
+    }
+
     const run = U.debounce(async q => {
       const id = ++reqId;
-      // "Dune 2021" searches for Dune released in 2021
-      const m = q.match(/^(.*\S)\s+\(?((?:19|20)\d{2})\)?$/);
-      const query = m ? m[1] : q;
-      const year = m ? m[2] : '';
+      const p = parse(q);
       try {
-        const res = await Store.search(query, year);
+        const res = await Store.search(p.query, p.year);
         if (id !== reqId) return;
-        found = {};
-        res.forEach(r => { found[r.tmdbId] = r; });
-        out.innerHTML = res.length ? res.map(r => resultRow(r)).join('')
-          : '<div class="muted-block">Nothing called "' + esc(q) + '". Check the spelling or try fewer words.</div>';
+        show(res, q);
       } catch (err) {
         if (id !== reqId) return;
+        out.classList.remove('is-loading');
         out.innerHTML = '<div class="muted-block">' + esc(err.message) + '</div>';
       }
-    }, 280);
+    }, 220);
 
     input.addEventListener('input', () => {
       const q = input.value.trim();
-      if (q.length < 2) { reqId++; showRecent(); return; }
-      out.innerHTML = '<div class="muted-block">Searching…</div>';
+      if (q.length < 2) { reqId++; out.classList.remove('is-loading'); showRecent(); return; }
+      const p = parse(q);
+      const cached = Store.searchCached(p.query, p.year);
+      if (cached) { reqId++; show(cached, q); return; }
+      if (!out.querySelector('.result')) {
+        const local = localMatches(p.query);
+        if (local.length) { found = {}; local.forEach(r => { found[r.tmdbId] = r; }); out.innerHTML = local.map(r => resultRow(r)).join(''); }
+        else out.innerHTML = '<div class="muted-block">Searching…</div>';
+      }
+      out.classList.add('is-loading');
       run(q);
     });
     out.addEventListener('click', e => {

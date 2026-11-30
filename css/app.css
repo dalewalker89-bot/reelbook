@@ -1262,3 +1262,6 @@ img { display: block; max-width: 100%; }
 .toast.is-top.is-on { transform: translate(-50%, 0); }
 .panel .action-list { margin: -6px 0; }
 .panel .action-list button:last-child { border-bottom: 0; }
+
+.results { transition: opacity 0.15s; }
+.results.is-loading { opacity: 0.55; }

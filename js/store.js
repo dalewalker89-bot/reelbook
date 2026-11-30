@@ -18,6 +18,7 @@
     groupId: '', group: null, members: [], entries: [], votes: [],
     settings: Object.assign({}, DEFAULT_SETTINGS), isOwner: false,
     tmdbReady: true,
+    tmdbClientKey: '',
     loaded: false,
     syncing: false,
     authView: 'welcome',
@@ -73,6 +74,7 @@
     S.allEntries = d.entries || [];
     S.allVotes = d.votes || [];
     if ('tmdbReady' in d) S.tmdbReady = d.tmdbReady;
+    S.tmdbClientKey = d.tmdbClientKey || '';
     S.loaded = true;
     derive();
   }
@@ -80,7 +82,8 @@
   function snapshot() {
     return {
       me: S.meUser, users: S.users, groups: S.groups, memberships: S.memberships,
-      films: Object.keys(S.films).map(k => S.films[k]), entries: S.allEntries, votes: S.allVotes, tmdbReady: S.tmdbReady
+      films: Object.keys(S.films).map(k => S.films[k]), entries: S.allEntries, votes: S.allVotes, tmdbReady: S.tmdbReady,
+      tmdbClientKey: S.tmdbClientKey
     };
   }
 
@@ -329,6 +332,72 @@
 
   const call = (action, params) => (S.mode === 'demo' ? demo : live)(action, params);
 
+  /* ---------------------------------------------------- film search */
+
+  // Every search is remembered for the session, so backspacing or retyping is instant.
+  const searchMemo = new Map();
+  const memoKey = (q, year) => (year || '') + '|' + String(q || '').trim().toLowerCase();
+
+  function mapSearch(res) {
+    return ((res && res.results) || []).slice(0, 12).map(r => ({
+      tmdbId: r.id, title: r.title,
+      year: r.release_date ? Number(r.release_date.slice(0, 4)) : '',
+      poster: r.poster_path || '', overview: (r.overview || '').slice(0, 180), votes: r.vote_count || 0
+    }));
+  }
+
+  /** Straight to TMDB from the phone, when the owner has set TMDB_CLIENT_KEY. Skips the Apps Script hop. */
+  async function tmdbDirect(q, year) {
+    const key = S.tmdbClientKey;
+    const params = new URLSearchParams({ query: q, include_adult: 'false', language: 'en-GB' });
+    if (year) params.set('year', year);
+    const bearer = key.length > 40;
+    if (!bearer) params.set('api_key', key);
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = setTimeout(() => ctrl && ctrl.abort(), 5000);
+    try {
+      const res = await fetch('https://api.themoviedb.org/3/search/movie?' + params.toString(), {
+        headers: bearer ? { Authorization: 'Bearer ' + key, accept: 'application/json' } : { accept: 'application/json' },
+        signal: ctrl ? ctrl.signal : undefined
+      });
+      if (!res.ok) throw new Error('TMDB ' + res.status);
+      return mapSearch(await res.json());
+    } finally { clearTimeout(timer); }
+  }
+
+  async function searchFilms(q, year) {
+    const k = memoKey(q, year);
+    if (searchMemo.has(k)) return searchMemo.get(k);
+    let out = null;
+    if (S.mode === 'live' && S.tmdbClientKey) {
+      try { out = await tmdbDirect(q, year); } catch (e) { out = null; /* fall back to the server */ }
+    }
+    if (!out) out = await call('search', { q, year });
+    searchMemo.set(k, out);
+    return out;
+  }
+
+  async function searchManyFilms(queries) {
+    if (!(S.mode === 'live' && S.tmdbClientKey)) return call('searchMany', { queries });
+    try {
+      const out = new Array(queries.length);
+      let next = 0;
+      async function worker() {
+        while (next < queries.length) {
+          const i = next++;
+          const x = queries[i];
+          let r = await tmdbDirect(x.q, x.year);
+          if (!r.length && x.year) r = await tmdbDirect(x.q, ''); // the year was probably when they watched it
+          out[i] = r.slice(0, 5);
+        }
+      }
+      await Promise.all([0, 1, 2, 3, 4, 5].map(worker));
+      return out;
+    } catch (e) {
+      return call('searchMany', { queries });
+    }
+  }
+
   /* ------------------------------------------------------- sessions */
 
   function setSession(token) {
@@ -548,8 +617,9 @@
     },
 
     /* ---- diary */
-    search: (q, year) => call('search', { q, year }),
-    searchMany: queries => call('searchMany', { queries }),
+    search: searchFilms,
+    searchCached: (q, year) => searchMemo.get(memoKey(q, year)) || null,
+    searchMany: searchManyFilms,
 
     /** Optimistic: the diary updates immediately, then reconciles with the server. */
     async saveEntry(entry, filmHint) {
