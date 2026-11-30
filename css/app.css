@@ -102,7 +102,7 @@ img { display: block; max-width: 100%; }
   align-items: center;
   justify-content: space-between;
 }
-.banner + .view { padding-top: 14px; }
+.banner:not([hidden]) + .view { padding-top: 14px; }
 .banner button { font-weight: 650; text-decoration: underline; text-underline-offset: 2px; white-space: nowrap; }
 
 .tabbar {
