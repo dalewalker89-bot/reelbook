@@ -145,6 +145,42 @@
     fit();
   })();
 
+  /* ---------- iOS bug: home-screen apps can stay measured too small after the keyboard closes,
+     which lifts the bottom tab bar off the bottom of the screen. When that has happened,
+     briefly hide and show the app so iOS measures the screen again. iPhone and iPad only. */
+  (function () {
+    const ua = navigator.userAgent;
+    const iOS = /iP(hone|ad|od)/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+    if (!iOS) return;
+    const tallest = {};
+    const shape = () => (window.innerWidth > window.innerHeight ? 'l' : 'p') + window.innerWidth;
+    const note = () => { const k = shape(); tallest[k] = Math.max(tallest[k] || 0, window.innerHeight); };
+    const typing = () => { const a = document.activeElement; return !!a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName); };
+    note();
+    window.addEventListener('resize', note);
+    function heal() {
+      if (typing()) return; // the keyboard is up again
+      const vv = window.visualViewport;
+      const shrunk = window.innerHeight < (tallest[shape()] || 0) - 4;
+      const shifted = !!vv && vv.offsetTop > 1 && vv.height >= window.innerHeight - 4;
+      if (!shrunk && !shifted) return;
+      const app = document.getElementById('app');
+      const x = window.scrollX, y = window.scrollY;
+      app.style.display = 'none';
+      void app.offsetHeight; // force a synchronous re-measure, so nothing is painted in between
+      app.style.display = '';
+      window.scrollTo(x, y + 1);
+      window.scrollTo(x, y);
+    }
+    document.addEventListener('focusout', e => {
+      if (!e.target || !/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
+      setTimeout(heal, 150);
+      setTimeout(heal, 600);
+    });
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') setTimeout(heal, 300); });
+    U.healViewport = heal;
+  })();
+
   /* ---------- toast */
   let toastTimer;
   U.toast = function (msg, isError) {
